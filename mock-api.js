@@ -1,6 +1,6 @@
 'use strict';
 // The demo's stand-in for the server. It answers the same requests the portal makes (/api/...), but everything
-// happens in this browser tab: no SMS, no AI, no database. Needs fflate.js, qrcode.js and demo-shared.js first.
+// happens in this browser tab: no SMS, no AI, no database. Needs fflate.js, demo-shared.js and menu-logic.js first.
 (function () {
   var D = window.SMDemo;
   var KEY = 'scrollmymenu_demo_v1';
@@ -22,7 +22,7 @@
   var memory = {};
   function read() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return memory; } }
   var state = read();
-  function persist() { memory = state; try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* private mode */ } }
+  function persist() { memory = state; try { localStorage.setItem(KEY, JSON.stringify(state)); return true; } catch (e) { return false; /* private mode or no room left */ } }
 
   function fail(status, code, message) { var e = new Error(message); e.status = status; e.code = code; return e; }
   function rid(n) { var a = new Uint8Array(n); crypto.getRandomValues(a); return Array.prototype.map.call(a, function (b) { return 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]; }).join(''); }
@@ -79,9 +79,12 @@
     persist();
   }
   function applyImages(done) {
-    var n = 0, changed = false;
+    var changed = false;
     state.store.categories.forEach(function (c) {
-      c.items.forEach(function (i) { n += 1; if (n <= done && !i.image) { i.image = 'd'; i.color = D.demoColor(c.name); changed = true; } });
+      c.items.forEach(function (i) {
+        var m = /^i(\d+)$/.exec(i.id);
+        if (m && +m[1] <= done && !i.image && !i.userImage) { i.image = 'd'; i.color = D.demoColor(c.name); changed = true; }
+      });
     });
     if (changed) persist();
   }
@@ -92,7 +95,10 @@
     if (t < t2) { v.step = 'organizing'; v.message = 'Organising categories and prices…'; v.percent = 45; return v; }
     ensureStore(job);
     var done = Math.min(TOTAL, Math.floor((t - t2) / TIMING.perImage));
-    applyImages(done);
+    if (!job.photosDone) {
+      applyImages(done);
+      if (done >= TOTAL) { job.photosDone = true; persist(); } // after this, the owner's own changes are never undone
+    }
     v.storeId = state.store.id; v.imagesTotal = TOTAL; v.imagesDone = done;
     if (done < TOTAL) { v.step = 'images'; v.message = 'Making photos for your items…'; v.percent = 55 + Math.round((done / TOTAL) * 44); } else { v.step = 'done'; v.message = 'All done'; v.percent = 100; v.elapsedMs = t2 + TOTAL * TIMING.perImage; }
     return v;
@@ -100,29 +106,46 @@
 
   function needLogin() { if (!state.session) throw fail(401, 'login', 'Please log in first.'); }
 
-  function patchStore(id, b) {
+  function mine(id) {
     needLogin();
-    var s = state.store;
-    if (!s || s.id !== id) throw fail(404, 'not_found', 'Not found.');
-    var clip = function (v, n) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n); };
-    b = b || {};
-    if (b.name !== undefined) { var nm = clip(b.name, 60); if (!nm) throw fail(400, 'name', 'Please enter a store name.'); s.name = nm; }
-    (Array.isArray(b.items) ? b.items : []).forEach(function (e) {
-      s.categories.forEach(function (c) {
-        var idx = c.items.findIndex(function (x) { return x.id === e.id; });
-        if (idx < 0) return;
-        if (e.delete) { c.items.splice(idx, 1); return; }
-        var it = c.items[idx];
-        if (e.title !== undefined) { var t = clip(e.title, 80); if (t) it.title = t; }
-        if (e.price !== undefined) it.price = clip(e.price, 40);
-        if (e.subtext !== undefined) it.subtext = clip(e.subtext, 140);
-      });
-    });
-    s.categories = s.categories.filter(function (c) { return c.items.length; });
-    if (!s.categories.length) throw fail(400, 'empty', 'A menu needs at least one item.');
+    if (!state.store || state.store.id !== id) throw fail(404, 'not_found', 'Not found.');
+    return state.store;
+  }
+  // The same checks as the real server (lib/menu.js).
+  function putMenu(id, body) {
+    var s = mine(id);
+    var r = window.SMMenu.cleanMenu(body, s, 200);
+    if (r.error) throw fail(400, r.error.error, r.error.message);
+    s.name = r.name;
+    s.categories = r.categories;
     s.updatedAt = Date.now();
     persist();
     return { store: ownerView(s) };
+  }
+  function findItem(s, itemId) {
+    var found = null;
+    s.categories.forEach(function (c) { c.items.forEach(function (i) { if (i.id === itemId) found = i; }); });
+    return found;
+  }
+  function readAsDataUrl(blob) {
+    return new Promise(function (resolve, reject) { var fr = new FileReader(); fr.onload = function () { resolve(fr.result); }; fr.onerror = function () { reject(fail(422, 'unreadable', 'We could not read that picture. Please try another one.')); }; fr.readAsDataURL(blob); });
+  }
+  // In the demo a picture lives only in this browser. (The QR link cannot carry it, so the menu page shows a drawn picture instead.)
+  async function setPicture(id, itemId, blob) {
+    var s = mine(id), it = findItem(s, itemId);
+    if (!it) throw fail(404, 'not_found', 'That item is not in your menu yet.');
+    if (!blob || !/^image\//.test(blob.type || '')) throw fail(415, 'type', 'Please choose a JPG, PNG or WebP picture.');
+    var before = { image: it.image, color: it.color, userImage: it.userImage };
+    it.image = await readAsDataUrl(blob); it.color = ''; it.userImage = true;
+    if (!persist()) { it.image = before.image; it.color = before.color; it.userImage = before.userImage; throw fail(413, 'size', 'This demo has no more room in your browser for photos.'); }
+    return { image: it.image, color: it.color };
+  }
+  function removePicture(id, itemId) {
+    var s = mine(id), it = findItem(s, itemId);
+    if (!it) throw fail(404, 'not_found', 'Not found.');
+    it.image = ''; it.color = ''; delete it.userImage;
+    persist();
+    return { ok: true };
   }
 
   // ---- the requests the portal makes ----
@@ -147,7 +170,8 @@
       var jv = jobView(state.job);
       return { job: jv, store: state.store && jv.storeId ? ownerView(state.store) : null };
     }
-    if ((m = /^\/api\/store\/([a-z0-9]+)$/.exec(path)) && method === 'PATCH') return patchStore(m[1], opts.body);
+    if ((m = /^\/api\/store\/([a-z0-9]+)\/menu$/.exec(path)) && method === 'PUT') return putMenu(m[1], opts.body);
+    if ((m = /^\/api\/store\/([a-z0-9]+)\/items\/([a-z0-9]+)\/image$/.exec(path))) return method === 'DELETE' ? removePicture(m[1], m[2]) : setPicture(m[1], m[2], opts.raw);
     throw fail(404, 'not_found', 'Not found.');
   }
 
@@ -162,24 +186,5 @@
     return { job: jobView(state.job) };
   }
 
-  // ---- QR codes drawn in the browser ----
-  function qr(text) { var q = qrcode(0, 'L'); q.addData(text); q.make(); return q; }
-  function qrPng(text, size) {
-    var q = qr(text), n = q.getModuleCount(), margin = 3;
-    var cell = Math.max(2, Math.floor(size / (n + margin * 2))), px = cell * (n + margin * 2);
-    var c = document.createElement('canvas'); c.width = c.height = px;
-    var x = c.getContext('2d');
-    x.fillStyle = '#fff'; x.fillRect(0, 0, px, px); x.fillStyle = '#000';
-    for (var r = 0; r < n; r++) for (var k = 0; k < n; k++) if (q.isDark(r, k)) x.fillRect((k + margin) * cell, (r + margin) * cell, cell, cell);
-    return c.toDataURL('image/png');
-  }
-  function qrSvgUri(text) {
-    var q = qr(text), n = q.getModuleCount(), margin = 3, d = '';
-    for (var r = 0; r < n; r++) for (var k = 0; k < n; k++) if (q.isDark(r, k)) d += 'M' + (k + margin) + ' ' + (r + margin) + 'h1v1h-1z';
-    var total = n + margin * 2;
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + total + ' ' + total + '" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>';
-    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-  }
-
-  window.CRAVELY_MOCK = { api: api, upload: upload, qrPng: qrPng, qrSvgUri: qrSvgUri };
+  window.CRAVELY_MOCK = { api: api, upload: upload };
 })();

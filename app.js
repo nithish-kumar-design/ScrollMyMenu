@@ -5,14 +5,15 @@
   const $ = (sel, el) => (el || root).querySelector(sel);
   // The GitHub Pages demo runs without a server: static-config.js sets these and mock-api.js stands in for the backend.
   const STATIC = !!window.CRAVELY_STATIC;
-  const BRAND = window.BRAND || 'Cravely';
   const MOCK = () => window.CRAVELY_MOCK;
+  const ic = (name, size) => window.SMIcons.svg(name, size);
+  const Phone = window.SMPhone;
   // Where a store's customer page lives (the real app: /m/<id>; the demo: menu.html with the menu inside the link).
   const menuUrl = (st, query) => (STATIC ? st.url.replace('#', (query ? '?' + query : '') + '#') : `/m/${st.id}${query ? '?' + query : ''}`);
 
   let cfg = { limits: { maxFileMB: 10, maxTotalMB: 20, maxFiles: 5 }, demo: {}, instagram: false };
   let me = { loggedIn: false };
-  const S = { phone: '', masked: '', files: [], job: null, store: null, startedAt: 0 };
+  const S = { phone: '', masked: '', items: [], sent: [], job: null, store: null, startedAt: 0 };
   let pollTimer = 0;
   let tickTimer = 0;
 
@@ -20,10 +21,11 @@
     if (STATIC) return MOCK().api(path, opts);
     const hasBody = opts.body !== undefined;
     const isForm = hasBody && opts.body instanceof FormData;
+    const isRaw = opts.raw !== undefined; // a picture sent as it is
     const res = await fetch(path, {
-      credentials: 'same-origin', method: opts.method || (hasBody ? 'POST' : 'GET'),
-      headers: hasBody && !isForm ? { 'Content-Type': 'application/json' } : undefined,
-      body: hasBody ? (isForm ? opts.body : JSON.stringify(opts.body)) : undefined
+      credentials: 'same-origin', method: opts.method || (hasBody || isRaw ? 'POST' : 'GET'),
+      headers: isRaw ? { 'Content-Type': opts.raw.type || 'application/octet-stream' } : (hasBody && !isForm ? { 'Content-Type': 'application/json' } : undefined),
+      body: isRaw ? opts.raw : (hasBody ? (isForm ? opts.body : JSON.stringify(opts.body)) : undefined)
     });
     let data = {};
     try { data = await res.json(); } catch (e) { /* not JSON */ }
@@ -31,18 +33,32 @@
     return data;
   }
 
-  function toast(msg) {
+  let toastEl = null;
+  // A short message at the bottom. With { action, fn } it also has a button (used for Undo).
+  function toast(msg, opts = {}) {
+    if (toastEl) toastEl.remove();
     const t = document.createElement('div');
     t.className = 'toast';
-    t.textContent = msg;
+    t.setAttribute('role', 'status');
+    const span = document.createElement('span');
+    span.textContent = msg;
+    t.appendChild(span);
+    if (opts.action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = opts.action;
+      b.onclick = () => { t.remove(); if (opts.fn) opts.fn(); };
+      t.appendChild(b);
+    }
     document.body.appendChild(t);
-    setTimeout(() => t.remove(), 2200);
+    toastEl = t;
+    setTimeout(() => { if (t.isConnected) t.remove(); }, opts.ms || 2400);
   }
   function stopTimers() { clearTimeout(pollTimer); clearInterval(tickTimer); }
   function show(html, cls) { stopTimers(); root.innerHTML = `<section class="screen ${cls || ''}">${html}</section>`; window.scrollTo(0, 0); }
-  const brandBar = (right) => `<div class="top"><div class="brand">${esc(BRAND)}</div>${right || ''}</div>`;
-  const loggedBar = () => brandBar(`<button class="link-btn" id="logout">${esc(me.phone || '')} · Log out</button>`);
-  function bindLogout() { const b = $('#logout'); if (b) b.onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }); me = { loggedIn: false }; S.files = []; S.job = null; S.store = null; landing(); }; }
+  const brandBar = (right) => `<div class="top"><div class="brand">${window.SMSign.logoSvg()}</div>${right || ''}</div>`;
+  const loggedBar = () => brandBar(`<button class="logout" id="logout" type="button" title="Signed in as ${esc(me.phone || '')}"><span>Log out</span>${ic('logout', 18)}</button>`);
+  function bindLogout() { const b = $('#logout'); if (b) b.onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }); me = { loggedIn: false }; S.items = []; S.sent = []; S.job = null; S.store = null; landing(); }; }
 
   // ---- 1. landing ------------------------------------------------------------------------------
   function landing() {
@@ -55,52 +71,62 @@
   }
 
   // ---- 2. log in -------------------------------------------------------------------------------
+  // The India country code is fixed in front: people type only their 10 digits. The main button sits in a bar that
+  // follows the on-screen keyboard (see keyboard.js), so it is never hidden and nobody has to close the keyboard first.
+  const FLAG = '<svg class="flag" viewBox="0 0 30 20" width="26" height="18" aria-hidden="true"><clipPath id="inflag"><rect width="30" height="20" rx="3"/></clipPath><g clip-path="url(#inflag)"><rect width="30" height="20" fill="#fff"/><rect width="30" height="6.7" fill="#FF9933"/><rect y="13.3" width="30" height="6.7" fill="#138808"/><circle cx="15" cy="10" r="2.6" fill="none" stroke="#000080" stroke-width=".9"/></g></svg>';
+
   function phoneScreen(msg) {
     show(`${brandBar()}
       <h2>Enter your mobile number</h2>
-      <p>We will send you a 6-digit code.</p>
+      <p class="hide-kb">We will send you a 6-digit code.</p>
       <label class="field" for="phone">Mobile number</label>
-      <input class="input" id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="98765 43210" value="${esc(S.phone)}">
-      <p class="small" style="margin:8px 0 0">Indian numbers: just the 10 digits. Other countries: start with + and the country code.</p>
+      <div class="phonebox"><span class="cc" aria-label="India, country code plus 91">${FLAG}<b>+91</b></span><input class="phonein" id="phone" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="98765 43210" enterkeyhint="go" aria-label="10-digit mobile number" value="${esc(Phone.format(S.phone))}"></div>
       <p class="err" id="err">${esc(typeof msg === 'string' ? msg : '')}</p>
-      <div class="stack" style="margin-top:12px">
-        <button class="btn primary" id="send">Send code</button>
-      </div>`);
-    const input = $('#phone');
-    input.focus();
+      <div class="actionbar"><button class="btn primary" id="send" type="button" disabled>Send code</button></div>`, 'has-bar');
+    const input = $('#phone'), btn = $('#send'), err = (t) => { $('#err').textContent = t || ''; };
+    const check = () => { const d = Phone.digits(input.value); btn.disabled = !Phone.valid(d); err(d.length === 10 && !Phone.valid(d) ? 'Mobile numbers in India start with 6, 7, 8 or 9.' : ''); };
+    input.addEventListener('input', () => {
+      const typedDigits = (input.value.slice(0, input.selectionStart || 0).match(/\d/g) || []).length;
+      const d = Phone.digits(input.value);
+      const f = Phone.format(d);
+      input.value = f;
+      const pos = Phone.caretAfter(f, Math.min(typedDigits, d.length));
+      try { input.setSelectionRange(pos, pos); } catch (e) { /* not supported */ }
+      S.phone = d;
+      check();
+    });
     const send = async () => {
-      const btn = $('#send');
-      S.phone = input.value.trim();
-      if (!S.phone) { $('#err').textContent = 'Please enter your mobile number.'; return; }
+      const d = Phone.digits(input.value);
+      if (!Phone.valid(d)) { err(d.length < 10 ? 'Please enter all 10 digits of your mobile number.' : 'Mobile numbers in India start with 6, 7, 8 or 9.'); return; }
       btn.disabled = true; btn.textContent = 'Sending…';
       try {
-        const r = await api('/api/auth/request', { body: { phone: S.phone } });
-        S.masked = r.phone;
+        const r = await api('/api/auth/request', { body: { phone: Phone.e164(d) } });
+        S.phone = d; S.masked = r.phone;
         otpScreen(r.demoCode);
-      } catch (e) { btn.disabled = false; btn.textContent = 'Send code'; $('#err').textContent = e.message; }
+      } catch (e) { btn.textContent = 'Send code'; btn.disabled = false; err(e.message); }
     };
-    $('#send').onclick = send;
-    input.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+    btn.onclick = send;
+    input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } };
+    check();
+    input.focus();
   }
 
   function otpScreen(demoCode) {
     show(`${brandBar()}
       <h2>Enter the code</h2>
       <p>We sent a 6-digit code to ${esc(S.masked)}.</p>
-      ${demoCode ? `<div class="note"><b>Demo mode:</b> no SMS is sent. Your code is <b>${esc(demoCode)}</b>.</div>` : ''}
       <label class="field" for="otp">6-digit code</label>
-      <input class="input otp" id="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••">
+      <input class="input otp" id="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" enterkeyhint="go">
       <p class="err" id="err"></p>
-      <div class="stack" style="margin-top:12px">
-        <button class="btn primary" id="verify">Continue</button>
-        <button class="btn" id="resend" disabled>Send a new code</button>
-        <button class="link-btn" id="change">Use a different number</button>
-      </div>`);
+      <div class="row2"><button class="link-btn" id="resend" type="button" disabled>Send a new code</button><button class="link-btn" id="change" type="button">Change number</button></div>
+      <div class="actionbar"><button class="btn primary" id="verify" type="button">Continue</button></div>`, 'has-bar');
     const input = $('#otp');
+    // Demo only (no SMS is sent): the code is filled in for the tester, who just taps Continue. Real SMS gives no demoCode.
+    if (demoCode) input.value = String(demoCode);
     input.focus();
-    let wait = 30;
+    let wait = 30, timer = 0;
     const resend = $('#resend');
-    const tick = () => { resend.textContent = wait > 0 ? `Send a new code (${wait}s)` : 'Send a new code'; resend.disabled = wait > 0; if (wait > 0) { wait -= 1; setTimeout(tick, 1000); } };
+    const tick = () => { resend.textContent = wait > 0 ? `Send a new code (${wait}s)` : 'Send a new code'; resend.disabled = wait > 0; if (wait > 0) { wait -= 1; timer = setTimeout(tick, 1000); } };
     tick();
     let busy = false;
     const verify = async () => {
@@ -109,59 +135,90 @@
       if (code.length !== 6) { $('#err').textContent = 'Please enter the 6-digit code.'; return; }
       busy = true; $('#verify').disabled = true; $('#verify').textContent = 'Checking…';
       try {
-        await api('/api/auth/verify', { body: { phone: S.phone, code } });
+        await api('/api/auth/verify', { body: { phone: Phone.e164(S.phone), code } });
+        clearTimeout(timer);
         await boot();
       } catch (e) { busy = false; $('#verify').disabled = false; $('#verify').textContent = 'Continue'; $('#err').textContent = e.message; input.select(); }
     };
     $('#verify').onclick = verify;
-    input.oninput = () => { input.value = input.value.replace(/\D/g, '').slice(0, 6); if (input.value.length === 6) verify(); };
-    resend.onclick = async () => { resend.disabled = true; try { const r = await api('/api/auth/request', { body: { phone: S.phone } }); otpScreen(r.demoCode); } catch (e) { $('#err').textContent = e.message; } };
-    $('#change').onclick = () => phoneScreen();
+    input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); verify(); } };
+    input.oninput = () => { input.value = input.value.replace(/\D/g, '').slice(0, 6); $('#err').textContent = ''; if (input.value.length === 6) verify(); };
+    resend.onclick = async () => { resend.disabled = true; try { const r = await api('/api/auth/request', { body: { phone: Phone.e164(S.phone) } }); clearTimeout(timer); otpScreen(r.demoCode); } catch (e) { $('#err').textContent = e.message; } };
+    $('#change').onclick = () => { clearTimeout(timer); phoneScreen(); };
   }
 
   // ---- 3. upload -------------------------------------------------------------------------------
-  const kind = (f) => (f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : (/^image\/(jpeg|png|webp)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name) ? 'img' : null));
-  const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  // Phone: two buttons only (upload a photo or PDF, take a photo). Computer: a drop area.
+  // Chosen files stay on this screen as cards you can tap to preview, before, during and after the upload.
+  const Files = () => window.SMFiles;
+  const ico = (n, z) => window.SMIcons.svg(n, z || 22);
+  const previewItems = (list) => list.map((x) => ({ name: x.name, kind: x.kind, url: x.url }));
+  const cardHtml = (x, i, sent) => `<li class="fc ${x.status}" data-open="${i}" tabindex="0" role="button" aria-label="Preview ${esc(x.name)}">
+      <div class="thumb" ${x.kind === 'img' ? `style="background-image:url(${x.url})"` : ''}>${x.kind === 'pdf' ? 'PDF' : ''}${x.status === 'prep' ? '<i class="ed-spin"></i>' : ''}</div>
+      <div class="meta"><div>${esc(x.name)}</div><small>${x.status === 'prep' ? 'Getting it ready…' : (sent ? ico('check', 14) + ' Uploaded' : (x.kind === 'pdf' ? 'PDF · only the text is read · ' + Files().size(x.file.size) : Files().size(x.origSize) + ' → ' + Files().size(x.file.size) + ' · text only'))}</small></div>
+      <span class="eye" aria-hidden="true">${ico('eye', 20)}</span>
+      ${sent ? '' : `<button type="button" class="rm" data-rm="${i}" aria-label="Remove ${esc(x.name)}">${ico('x', 18)}</button>`}</li>`;
+  const bindCards = (list, sent) => {
+    root.querySelectorAll('[data-open]').forEach((c) => {
+      const open = () => Files().preview(previewItems(list), +c.dataset.open);
+      c.onclick = (e) => { if (e.target.closest('[data-rm]')) return; open(); };
+      c.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+    });
+  };
 
   function uploadScreen(msg) {
     const L = cfg.limits;
     show(`${loggedBar()}
       <h2>Upload your menu</h2>
-      <p>A clear photo or a PDF of your menu. We do the rest.</p>
+      <p>A clear photo or a PDF of your menu. We read only the words and prices, never the pictures.</p>
       <label class="drop" id="drop" for="file"><strong>Choose a photo or PDF</strong><span>or drag and drop it here</span></label>
+      <div class="pick" id="pick">
+        <button class="btn rt primary" id="pickBtn" type="button"></button>
+        <button class="btn rt" id="camBtn" type="button"><span>Take a photo</span>${ico('camera')}</button>
+      </div>
       <input id="file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple hidden>
       <input id="cam" type="file" accept="image/*" capture="environment" hidden>
-      <button class="btn" id="camBtn" type="button" style="margin-top:12px">Take a photo</button>
-      <p class="small" style="margin:10px 0 0">JPG, PNG, WebP or one PDF · up to ${L.maxFileMB} MB each · up to ${L.maxFiles} photos</p>
+      <p class="small hint" id="hint" style="margin:10px 0 0">JPG, PNG, WebP or one PDF · up to ${L.maxFileMB} MB each · up to ${L.maxFiles} photos. Any language.</p>
       <ul class="files" id="list"></ul>
       <p class="err" id="err">${esc(typeof msg === 'string' ? msg : '')}</p>
       <div id="prog" hidden style="margin:6px 0 12px"><div class="bar"><i id="pbar"></i></div><small id="ptxt">Uploading…</small></div>
-      <div style="margin-top:auto;padding-top:12px"><button class="btn primary" id="go" disabled>Create my menu</button></div>`);
+      <div class="actionbar" id="gobar" hidden><button class="btn primary" id="go" type="button" disabled>Create my menu</button></div>`, 'has-bar');
     bindLogout();
     const err = (t) => { $('#err').textContent = t || ''; };
+    const items = S.items;
     const renderList = () => {
-      $('#list').innerHTML = S.files.map((f, i) => `<li><div class="thumb" data-i="${i}">${kind(f) === 'pdf' ? 'PDF' : ''}</div><div class="meta"><div>${esc(f.name)}</div><small>${fmtSize(f.size)}</small></div><button type="button" data-rm="${i}" aria-label="Remove ${esc(f.name)}">✕</button></li>`).join('');
-      S.files.forEach((f, i) => { if (kind(f) === 'img') { const t = $(`.thumb[data-i="${i}"]`); if (t) t.style.backgroundImage = `url(${URL.createObjectURL(f)})`; } });
-      root.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = () => { S.files.splice(+b.dataset.rm, 1); err(''); renderList(); }; });
-      $('#go').disabled = !S.files.length;
+      $('#list').innerHTML = items.map((x, i) => cardHtml(x, i, false)).join('');
+      bindCards(items, false);
+      root.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const [x] = items.splice(+b.dataset.rm, 1); if (x && x.url) URL.revokeObjectURL(x.url); err(''); renderList(); }; });
+      const busy = items.some((x) => x.status === 'prep');
+      $('#go').disabled = !items.length || busy;
+      $('#gobar').hidden = !items.length;
+      $('#pickBtn').className = 'btn rt ' + (items.length ? '' : 'primary');
+      $('#pickBtn').innerHTML = items.length ? '<span>Add more</span>' + ico('plus') : '<span>Upload photo or PDF</span>' + ico('upload');
+      $('#hint').hidden = !!items.length;
+      $('#drop').classList.toggle('has', !!items.length);
     };
     const add = async (list) => {
       err('');
       for (const f of Array.from(list)) {
-        const k = kind(f);
+        const k = Files().kind(f);
         if (!k) { err('We can read JPG, PNG or WebP photos and PDF files only.'); continue; }
-        if (k === 'pdf' && (S.files.length || list.length > 1)) { err('Please upload either one PDF or up to ' + L.maxFiles + ' photos, not both.'); continue; }
-        if (S.files.some((x) => kind(x) === 'pdf')) { err('Please upload either one PDF or up to ' + L.maxFiles + ' photos, not both.'); continue; }
-        if (S.files.length >= L.maxFiles) { err('You can add up to ' + L.maxFiles + ' files.'); break; }
-        const ready = k === 'img' ? await shrink(f) : f;
-        if (ready.size > L.maxFileMB * 1048576) { err(`"${f.name}" is larger than ${L.maxFileMB} MB. Please choose a smaller file.`); continue; }
-        S.files.push(ready);
+        if (items.some((x) => x.kind === 'pdf') || (k === 'pdf' && items.length)) { err('Please upload either one PDF or up to ' + L.maxFiles + ' photos, not both.'); continue; }
+        if (items.length >= L.maxFiles) { err('You can add up to ' + L.maxFiles + ' files.'); break; }
+        if (f.size > L.maxFileMB * 1048576 * 3) { err(`"${f.name}" is too large. Please choose a smaller file.`); continue; }
+        const x = { name: f.name, kind: k, url: URL.createObjectURL(f), origSize: f.size, file: f, status: 'prep' };
+        items.push(x); renderList();
+        const ready = k === 'img' ? await Files().compress(f) : f;
+        if (!items.includes(x)) continue; // removed while it was being prepared
+        if (ready.size > L.maxFileMB * 1048576) { items.splice(items.indexOf(x), 1); URL.revokeObjectURL(x.url); err(`"${f.name}" is larger than ${L.maxFileMB} MB. Please choose a smaller file.`); renderList(); continue; }
+        x.file = ready; x.status = 'ready';
+        if (items.reduce((a, y) => a + y.file.size, 0) > L.maxTotalMB * 1048576) { items.splice(items.indexOf(x), 1); URL.revokeObjectURL(x.url); err(`The files are too large together (limit ${L.maxTotalMB} MB).`); }
+        renderList();
       }
-      if (S.files.reduce((a, f) => a + f.size, 0) > L.maxTotalMB * 1048576) { S.files.pop(); err(`The files are too large together (limit ${L.maxTotalMB} MB).`); }
-      renderList();
     };
     $('#file').onchange = (e) => { add(e.target.files); e.target.value = ''; };
     $('#cam').onchange = (e) => { add(e.target.files); e.target.value = ''; };
+    $('#pickBtn').onclick = () => $('#file').click();
     $('#camBtn').onclick = () => $('#cam').click();
     const drop = $('#drop');
     ['dragenter', 'dragover'].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.add('over'); }));
@@ -169,45 +226,32 @@
     drop.addEventListener('drop', (e) => add(e.dataTransfer.files));
     renderList();
 
+    const sent = () => { items.forEach((x) => { x.status = 'sent'; }); S.sent = items.slice(); S.items = []; };
     $('#go').onclick = () => {
+      const files = items.map((x) => x.file);
+      $('#go').disabled = true; $('#prog').hidden = false; err('');
+      $('#list').innerHTML = items.map((x, i) => cardHtml(x, i, false)).join(''); bindCards(items, false);
       if (STATIC) {
-        $('#go').disabled = true; $('#prog').hidden = false; err('');
-        MOCK().upload(S.files, (f) => { $('#pbar').style.width = Math.round(f * 100) + '%'; })
-          .then((data) => { S.files = []; S.job = data.job; S.startedAt = Date.now() - (data.job.elapsedMs || 0); progressScreen(); })
+        MOCK().upload(files, (f) => { $('#pbar').style.width = Math.round(f * 100) + '%'; })
+          .then((data) => { sent(); S.job = data.job; S.startedAt = Date.now() - (data.job.elapsedMs || 0); progressScreen(); })
           .catch((e) => { $('#prog').hidden = true; $('#go').disabled = false; err(e.message); });
         return;
       }
       const fd = new FormData();
-      S.files.forEach((f) => fd.append('files', f, f.name));
-      $('#go').disabled = true; $('#prog').hidden = false; err('');
+      files.forEach((f) => fd.append('files', f, f.name));
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/menu');
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) { $('#pbar').style.width = Math.round((e.loaded / e.total) * 100) + '%'; } };
       xhr.onload = () => {
         let data = {};
         try { data = JSON.parse(xhr.responseText); } catch (x) { /* ignore */ }
-        if (xhr.status === 202) { S.files = []; S.job = data.job; S.startedAt = Date.now() - (data.job.elapsedMs || 0); progressScreen(); return; }
+        if (xhr.status === 202) { sent(); S.job = data.job; S.startedAt = Date.now() - (data.job.elapsedMs || 0); progressScreen(); return; }
         if (xhr.status === 401) { me = { loggedIn: false }; phoneScreen('Please log in again.'); return; }
         $('#prog').hidden = true; $('#go').disabled = false; err(data.message || 'The upload did not work. Please try again.');
       };
       xhr.onerror = () => { $('#prog').hidden = true; $('#go').disabled = false; err('We could not reach the server. Please check your internet and try again.'); };
       xhr.send(fd);
     };
-  }
-
-  // Phone photos are large; shrinking them first makes the upload and the reading much faster.
-  async function shrink(file) {
-    try {
-      const bmp = await createImageBitmap(file);
-      const max = 2200;
-      const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
-      if (s === 1 && file.size < 2500000) return file;
-      const c = document.createElement('canvas');
-      c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
-      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
-      return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
-    } catch (e) { return file; }
   }
 
   // ---- 4. making the menu ----------------------------------------------------------------------
@@ -219,8 +263,10 @@
       <p>This takes about a minute. Please keep this page open. <span class="timer" id="clock">00:00</span></p>
       <div class="bar"><i id="pbar"></i></div>
       <ul class="steps" id="steps"></ul>
+      ${S.sent.length ? `<h3 class="small-h">Your ${S.sent.length > 1 ? 'files' : 'file'}</h3><ul class="files" id="sentlist">${S.sent.map((x, i) => cardHtml(x, i, true)).join('')}</ul>` : ''}
       <p class="err" id="err"></p>`);
     bindLogout();
+    if (S.sent.length) bindCards(S.sent, true);
     tickTimer = setInterval(() => { const c = $('#clock'); if (c) c.textContent = clock(Date.now() - S.startedAt); }, 500);
     poll();
   }
@@ -246,7 +292,7 @@
       const r = await api('/api/jobs/' + S.job.id);
       S.job = r.job;
       if (r.store) S.store = r.store;
-      if (r.job.step === 'error') { S.startedAt = 0; uploadScreen(r.job.error); return; }
+      if (r.job.step === 'error') { S.startedAt = 0; S.items = S.sent.map((x) => ({ ...x, status: 'ready' })); S.sent = []; uploadScreen(r.job.error); return; }
       const bar = $('#pbar'), steps = $('#steps');
       if (bar && steps) { bar.style.width = r.job.percent + '%'; steps.innerHTML = stepsHtml(r.job); }
       if (r.job.storeId && r.store) { resultScreen(); return; }
@@ -257,121 +303,156 @@
     }
   }
 
-  // ---- 5. result: QR code, preview, quick fixes --------------------------------------------------
+  // ---- 5. result: the QR sign, and what to do with it ---------------------------------------------
   function resultScreen() {
     const st = S.store;
     const j = S.job;
     const secs = j && j.elapsedMs ? Math.round(j.elapsedMs / 1000) : 0;
-    lastQrUrl = '';
+    lastSignUrl = '';
     show(`${loggedBar()}
       <h2>Your menu is ready</h2>
-      <p>${secs > 1 ? `Created in ${secs} seconds. ` : ''}Print the QR code and put it where your customers sit.</p>
-      ${STATIC ? '<div class="note"><b>Demo:</b> this is a sample menu, not read from your file, and everything stays in your browser. The real app reads your file with AI and keeps your menu on a server. In this demo the QR code contains the whole menu, so it changes when you edit; in the real app it never changes.</div>' : (st.demo ? '<div class="note"><b>Demo mode:</b> this is a sample menu, not read from your file (no AI key is set on the server yet).</div>' : '')}
-      <div class="result">
-        <div class="card" style="text-align:center">
-          <img class="qr" id="qr" alt="QR code for ${esc(st.name)}" src="${STATIC ? 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' : `/api/store/${st.id}/qr.png?size=640`}">
-          <div class="stack">
-            <a class="btn primary" id="dlpng" href="${STATIC ? '#' : `/api/store/${st.id}/qr.png?size=1500`}" download>Download QR code (PNG)</a>
-            <a class="btn" id="dlsvg" href="${STATIC ? '#' : `/api/store/${st.id}/qr.svg`}" download>Download QR code (SVG)</a>
-          </div>
-          <div class="linkbox"><input class="input sm" id="url" readonly value="${esc(st.url)}"><button class="btn small" id="copy">Copy</button></div>
-          <a id="open" href="${esc(menuUrl(st))}" target="_blank" rel="noopener">Open my menu</a>
+      <p>${secs > 1 ? `Created in ${secs} seconds. ` : ''}Print the QR sign and put it where your customers sit.</p>
+      <div class="card"><div class="sign" id="sign" role="img" aria-label="Your QR sign for ${esc(st.name)}"></div></div>
+      <div class="actions">
+        <div class="pair">
+          <button class="btn act primary" id="dl" type="button">${ic('download', 22)}<span>Download QR</span></button>
+          <button class="btn act" id="shareqr" type="button">${ic('share', 22)}<span>Share QR</span></button>
         </div>
-        <div class="stack">
-          <div class="phone"><iframe id="preview" title="Preview of your menu" src="${esc(menuUrl(st, 'hint=0'))}"></iframe></div>
-          <div class="banner" id="banner" hidden><span id="btxt"></span><div class="bar"><i id="pbar2"></i></div></div>
-          <div class="card">
-            <details>
-              <summary>Check your items</summary>
-              <p class="small" style="margin:8px 0 14px">Fix any name or price. Changes are saved as you go. You can edit everything in detail later.</p>
-              <label class="field" for="sname">Store name</label>
-              <input class="input sm" id="sname" maxlength="60" value="${esc(st.name)}">
-              <div id="items"></div>
-              <span class="saved" id="saved">Saved ✓</span>
-            </details>
-          </div>
-          <p class="small">Later you will be able to log in here to change colours, photos, and more.</p>
+        <div class="pair">
+          <a class="btn act" id="open" href="${esc(menuUrl(st))}" target="_blank" rel="noopener">${ic('external', 22)}<span>Open my menu</span></a>
+          <button class="btn act" id="edit" type="button">${ic('edit', 22)}<span>Edit my menu</span></button>
         </div>
-      </div>`, 'wide');
+      </div>
+      </div>`);
     bindLogout();
-    renderItems();
-    $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(S.store.url); toast('Link copied'); } catch (e) { $('#url').select(); } };
-    if (STATIC) fillQr(st);
-    const flash = () => { const s = $('#saved'); s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 1400); };
-    let reloadT = 0;
-    const reloadPreview = () => { clearTimeout(reloadT); reloadT = setTimeout(() => { const f = $('#preview'); if (f) f.src = menuUrl(S.store, 'hint=0&r=' + Date.now()); }, 500); };
-    const patch = async (body) => { try { const r = await api('/api/store/' + st.id, { method: 'PATCH', body }); S.store = r.store; refreshLinks(); flash(); reloadPreview(); return r; } catch (e) { toast(e.message); } };
-    $('#sname').onchange = (e) => patch({ name: e.target.value });
-    $('#items').addEventListener('change', (e) => {
-      const el = e.target.closest('[data-f]');
-      if (el) patch({ items: [{ id: el.dataset.id, [el.dataset.f]: el.value }] });
-    });
-    $('#items').addEventListener('click', async (e) => {
-      const b = e.target.closest('[data-del]');
-      if (!b || !confirm('Remove this item from your menu?')) return;
-      const r = await patch({ items: [{ id: b.dataset.del, delete: true }] });
-      if (r) renderItems();
-    });
+    renderSign(st);
+    prepareShareFile(st);
+    $('#dl').onclick = async () => {
+      const b = $('#dl');
+      b.disabled = true; b.lastElementChild.textContent = 'Preparing…';
+      try { await window.SMSign.download(S.store.url, S.store.name); toast('Your QR sign is downloading'); } catch (e) { toast('We could not make the picture. Please try again.'); }
+      b.disabled = false; b.lastElementChild.textContent = 'Download QR';
+    };
+    $('#shareqr').onclick = shareQr;
+    $('#edit').onclick = openEditor;
     watchJob();
   }
 
-  // Demo only: draw the QR code in the browser (the real app serves it from the server).
-  let lastQrUrl = '';
-  function fillQr(st) {
-    const q = $('#qr');
-    if (!q || lastQrUrl === st.url) return;
-    lastQrUrl = st.url;
-    q.src = MOCK().qrPng(st.url, 640);
-    const png = $('#dlpng'); if (png) { png.href = MOCK().qrPng(st.url, 1500); png.download = 'scrollmymenu-qr.png'; }
-    const svg = $('#dlsvg'); if (svg) { svg.href = MOCK().qrSvgUri(st.url); svg.download = 'scrollmymenu-qr.svg'; }
-  }
-  function refreshLinks() {
-    const cur = S.store;
-    const u = $('#url'), o = $('#open');
-    if (!cur || !u) return;
-    if (u.value !== cur.url) u.value = cur.url;
-    if (o) o.href = menuUrl(cur);
-    if (STATIC) fillQr(cur);
+  const shareMessage = (st) => `Hey! A new way to explore our menu. Try it out 👇\n${st.url}`;
+
+  // The picture is made ahead of time (as soon as the sign is shown) so that tapping Share can open the phone's share
+  // sheet at once. Phones only allow sharing straight after a tap; waiting for the picture first can make them refuse.
+  const pngCache = { url: '', file: null, pending: null, tries: 0 };
+  function prepareShareFile(st) {
+    if (pngCache.url === st.url && (pngCache.file || pngCache.pending)) return;
+    if (pngCache.url !== st.url) pngCache.tries = 0;
+    pngCache.url = st.url; pngCache.file = null;
+    const name = st.name, url = st.url;
+    pngCache.pending = window.SMSign.pngBlob(url).then((blob) => {
+      if (pngCache.url === url) pngCache.file = new File([blob], window.SMSign.fileName(name), { type: 'image/png' });
+    }).catch(() => {
+      // try again a moment later (up to 3 times) rather than leaving Share without a picture
+      if (pngCache.url === url && ++pngCache.tries < 4) setTimeout(() => { if (pngCache.url === url && !pngCache.file && !pngCache.pending) prepareShareFile(st); }, 700);
+    }).finally(() => { pngCache.pending = null; });
   }
 
-  function renderItems() {
-    const el = $('#items');
-    if (!el) return;
-    el.innerHTML = S.store.categories.map((c) => `<div class="cat">${esc(c.name)}</div>` + c.items.map((it) => `<div class="item">
-      <input class="input sm" data-f="title" data-id="${it.id}" value="${esc(it.title)}" maxlength="80" aria-label="Item name">
-      <input class="input sm" data-f="price" data-id="${it.id}" value="${esc(it.price)}" maxlength="40" placeholder="Price" aria-label="Price">
-      <button type="button" data-del="${it.id}" aria-label="Remove ${esc(it.title)}">✕</button>
-      <input class="input sm sub" data-f="subtext" data-id="${it.id}" value="${esc(it.subtext)}" maxlength="140" placeholder="Short description (optional)" aria-label="Description"></div>`).join('')).join('');
+  // Shares the QR picture with a friendly message and the menu link.
+  //  - On a phone (secure https page) this opens the phone's own share sheet: WhatsApp, Instagram, Facebook, Telegram, Messages,
+  //    Gmail and every other app the owner has. We cannot list those apps ourselves; the phone does.
+  //  - Where the phone cannot (a page opened over plain http, an old browser, a computer) our own sheet is shown instead,
+  //    with the main apps and a copy button.
+  function shareQr() {
+    const st = S.store;
+    const text = shareMessage(st);
+    // 1) everything that needs the tap happens right here, before any waiting
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {}); } catch (e) { /* ignore */ }
+    const file = pngCache.url === st.url ? pngCache.file : null;
+    const canFiles = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
+    if (navigator.share && canFiles) {
+      navigator.share({ files: [file], text }).catch((e) => { if (e && e.name !== 'AbortError') openShareSheet(st, text); });
+      toast('Message copied. If the caption box is empty, tap it and paste.', { ms: 6000 });
+      return;
+    }
+    if (navigator.share && !file) {
+      // picture not ready yet (slow phone): share the message and link now, the picture next time
+      prepareShareFile(st);
+      navigator.share({ text }).catch((e) => { if (e && e.name !== 'AbortError') openShareSheet(st, text); });
+      return;
+    }
+    if (navigator.share) { navigator.share({ text }).catch((e) => { if (e && e.name !== 'AbortError') openShareSheet(st, text); }); return; }
+    openShareSheet(st, text);
   }
 
-  // Photos keep arriving after the QR code is ready; show progress and refresh the preview as they do.
+  function openShareSheet(st, text) {
+    const enc = encodeURIComponent;
+    const intro = text.replace(st.url, '').trim();
+    const apps = [
+      ['WhatsApp', 'whatsapp', '', 'https://wa.me/?text=' + enc(text)],
+      ['Instagram', 'instagram', '', ''],
+      ['Facebook', 'facebook', '', 'https://www.facebook.com/sharer/sharer.php?u=' + enc(st.url)],
+      ['Telegram', 'telegram', '', 'https://t.me/share/url?url=' + enc(st.url) + '&text=' + enc(intro)],
+      ['X', 'x', '', 'https://twitter.com/intent/tweet?text=' + enc(intro) + '&url=' + enc(st.url)],
+      ['Messages', 'messages', '', 'sms:?&body=' + enc(text)],
+      ['Email', 'email', '', 'mailto:?subject=' + enc(st.name) + '&body=' + enc(text)]
+    ];
+    const el = document.createElement('div');
+    el.className = 'shs'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Share your menu');
+    el.innerHTML = `<div class="shs-bg" data-close></div><div class="shs-card">
+      <div class="shs-top"><strong>Share your menu</strong><button type="button" class="shs-x" data-close aria-label="Close">${ic('x', 20)}</button></div>
+      <div class="shs-grid">${apps.map((a, i) => `<a class="shs-app" data-app="${i}" ${a[3] ? `href="${a[3]}" target="_blank" rel="noopener"` : 'href="#"'}><i style="background:${window.SMBrands.bg(a[1])}">${window.SMBrands.svg(a[1], 28)}</i><span>${a[0]}</span></a>`).join('')}</div>
+      <button type="button" class="btn act" id="shsCopy">${ic('copy', 20)}<span>Copy message and link</span></button>
+      <button type="button" class="btn act primary" id="shsPic">${ic('download', 20)}<span>Save the QR picture</span></button>
+      <p class="small shs-note">${window.isSecureContext ? 'For Instagram: save the picture, then add it to your story or post.' : 'This test address is not secure (https), so phones will not send the picture from here, only the message. Save the picture and attach it, or open the https version of the app.'}</p></div>`;
+    document.body.appendChild(el);
+    const close = () => el.remove();
+    el.querySelectorAll('[data-close]').forEach((x) => { x.onclick = close; });
+    el.querySelector('#shsCopy').onclick = async () => { try { await navigator.clipboard.writeText(text); toast('Message copied.'); } catch (e) { window.prompt('Copy this message', text); } };
+    const save = async () => { try { await window.SMSign.download(st.url, st.name); toast('Picture saved. Now add it in the app you want.'); } catch (e) { toast('We could not make the picture. Please try again.'); } };
+    el.querySelector('#shsPic').onclick = save;
+    el.querySelector('[data-app="1"]').onclick = (e) => { e.preventDefault(); save(); };
+  }
+
+  function openEditor() {
+    stopTimers();
+    window.SMEditor.open({
+      store: S.store, show, esc, toast,
+      api: (path, opts) => api(path, opts),
+      thumb: (it, cat) => (STATIC && it.image === 'd' ? window.SMDemo.demoSvgUri(it.title, cat) : it.image),
+      onClose: (store) => { S.store = store; resultScreen(); }
+    });
+  }
+
+  // The QR sign is drawn in the browser from the menu link (nothing is stored). In the real app the link never
+  // changes, so it is drawn once; in the browser-only demo the link holds the whole menu, so it is redrawn after edits.
+  let lastSignUrl = '';
+  function renderSign(st) {
+    const box = $('#sign');
+    if (!box || lastSignUrl === st.url) return;
+    lastSignUrl = st.url;
+    box.innerHTML = window.SMSign.svgFor(st.url);
+    prepareShareFile(st);
+  }
+
+  // Photos keep arriving after the QR sign is ready. Nothing is shown for that: the owner's store is simply kept up to date
+  // here, so the editor shows each photo as soon as it exists.
   async function watchJob() {
     if (!S.job || S.job.step === 'done') return;
-    let lastShown = 0;
     const tick = async () => {
-      if (!$('#banner')) return;
+      if (!$('#dl')) return; // left this screen
       try {
         const r = await api('/api/jobs/' + S.job.id);
         S.job = r.job;
-        if (r.store) { S.store = r.store; refreshLinks(); }
-        const ban = $('#banner');
-        if (r.job.step === 'done' || r.job.step === 'error') {
-          ban.hidden = true;
-          const f = $('#preview'); if (f) f.src = menuUrl(S.store, 'hint=0&r=' + Date.now());
-          return;
-        }
-        ban.hidden = false;
-        $('#btxt').textContent = `Making photos… ${r.job.imagesDone} / ${r.job.imagesTotal}`;
-        $('#pbar2').style.width = Math.round((r.job.imagesDone / Math.max(1, r.job.imagesTotal)) * 100) + '%';
-        if (r.job.imagesDone - lastShown >= 8) { lastShown = r.job.imagesDone; const f = $('#preview'); if (f) f.src = menuUrl(S.store, 'hint=0&r=' + Date.now()); }
+        if (r.store) { S.store = r.store; prepareShareFile(S.store); }
+        if (r.job.step === 'done' || r.job.step === 'error') return;
       } catch (e) { /* try again */ }
-      pollTimer = setTimeout(tick, 1200);
+      pollTimer = setTimeout(tick, 1500);
     };
     tick();
   }
 
   // ---- start -------------------------------------------------------------------------------------
   async function boot() {
+    if (window.SMKeyboard) window.SMKeyboard.watch();
     try { cfg = await api('/api/config'); } catch (e) { /* keep defaults */ }
     try { me = await api('/api/me'); } catch (e) { me = { loggedIn: false }; }
     if (!me.loggedIn) {

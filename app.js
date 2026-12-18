@@ -65,8 +65,6 @@
       <p class="err" id="err">${esc(typeof msg === 'string' ? msg : '')}</p>
       <div class="stack" style="margin-top:12px">
         <button class="btn primary" id="send">Send code</button>
-        <div class="or">or</div>
-        <button class="btn" id="insta" disabled>Continue with Instagram · coming soon</button>
       </div>`);
     const input = $('#phone');
     input.focus();

@@ -232,3 +232,15 @@ a.btn{text-decoration:none}
 .tip p{margin:0;font-size:14px;line-height:1.45;color:var(--text)}
 .tip b{color:var(--ac)}
 .tip-i{flex:none;color:var(--ac);margin-top:1px;display:grid}
+
+.demo-note{margin:0 0 14px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--muted)}
+.demo-note b{color:var(--text)}
+
+.brand-hero svg{height:46px}
+.drop .dropbtn{display:inline-flex;width:auto;min-height:52px;padding:0 26px;pointer-events:none}
+.drop .dropnote{color:var(--muted);font-size:14px}
+.demo-warn{margin:0 0 14px;padding:10px 12px;border-radius:12px;background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.5);color:var(--text)}
+.drop .dropbtn,.drop .dropbtn span{color:var(--ink);font-size:16px;font-weight:700}
+.drop:hover{border-color:var(--ac)}
+
+.ver{margin-left:auto;align-self:flex-start;font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.02em}

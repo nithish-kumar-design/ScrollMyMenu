@@ -62,7 +62,7 @@
 
   // ---- 1. landing ------------------------------------------------------------------------------
   function landing() {
-    show(`${brandBar()}
+    show(`<div class="top"><div class="brand brand-hero">${window.SMSign.logoSvg()}</div><span class="ver" aria-label="Version 1.1">v1.1</span></div>
       <h1>Your menu, as a reel.<br>Ready in 1 minute.</h1>
       <p>Upload a photo or PDF of your menu. We read it, make the photos, build the menu page and give you a QR code for your tables.</p>
       <ul class="points"><li><b>1</b>Log in with your mobile number</li><li><b>2</b>Upload your menu</li><li><b>3</b>Download your QR code</li></ul>
@@ -173,7 +173,9 @@
       <p>${S.replace ? 'Your QR code and link stay the same. The new menu replaces the current one, and the current one is kept as a backup. ' : 'A clear photo or a PDF of your menu. '}We read only the words and prices, never the pictures.</p>
       ${S.replace ? '<button class="newmenu" id="cancelnew" type="button" style="margin:-4px 0 12px">Cancel, keep my current menu</button>' : ''}
       <div class="tip" id="tip"><span class="tip-i">${ico('eye', 20)}</span><p><b>For the best results</b>, upload sharp, well-lit photos where every word is easy to read, or a PDF whose text you can select. Blurry, dark or glare-covered photos can make us miss items or prices.</p></div>
-      <label class="drop" id="drop" for="file"><strong>Choose a photo or PDF</strong><span>or drag and drop it here</span></label>
+      ${!STATIC && cfg.demo && cfg.demo.extract ? '<p class="small demo-warn"><b>Reading is switched off.</b> This app was started without your keys, so it will make a <b>sample menu</b>, not yours. Close it and start it with <b>start-app.bat</b>.</p>' : ''}
+      ${STATIC ? '<p class="small demo-note"><b>Online demo:</b> this demo does not read your photo. It always builds a sample menu so you can try the screens. The real app reads your menu.</p>' : ''}
+      <label class="drop" id="drop" for="file"><span class="btn primary dropbtn">${ico('upload')}<span>Browse photo or PDF</span></span><span class="dropnote">or drag and drop it here</span></label>
       <div class="pick" id="pick">
         <button class="btn rt primary" id="pickBtn" type="button"></button>
         <button class="btn rt" id="camBtn" type="button"><span>Take a photo</span>${ico('camera')}</button>
@@ -508,8 +510,7 @@
     try { cfg = await api('/api/config'); } catch (e) { /* keep defaults */ }
     try { me = await api('/api/me'); } catch (e) { me = { loggedIn: false }; }
     if (!me.loggedIn) {
-      const fromAd = /[?&](start=1|utm_)/.test(location.search);
-      return fromAd ? phoneScreen() : landing();
+      return landing(); // the landing page is always the first thing a visitor sees
     }
     S.store = me.store;
     S.job = me.job;

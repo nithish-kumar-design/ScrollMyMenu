@@ -52,7 +52,8 @@
       var flow = [], rows = [];
       for (var n = 1; n <= doc.numPages; n++) {
         var pg = root.SMLayout.pdfPage((await (await doc.getPage(n)).getTextContent()).items);
-        flow.push(pg.flow); rows.push(pg.rows);
+        var mark = doc.numPages > 1 ? '--- page ' + n + ' of ' + doc.numPages + ' ---\n' : '';
+        flow.push(mark + pg.flow); rows.push(mark + pg.rows);
       }
       var text = flow.join('\n\n');
       if ((text.match(/[\p{L}\p{N}]/gu) || []).length < 20) throw { code: 'scan' };

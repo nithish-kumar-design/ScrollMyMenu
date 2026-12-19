@@ -11,9 +11,9 @@
   // Where a store's customer page lives (the real app: /m/<id>; the demo: menu.html with the menu inside the link).
   const menuUrl = (st, query) => (STATIC ? st.url.replace('#', (query ? '?' + query : '') + '#') : `/m/${st.id}${query ? '?' + query : ''}`);
 
-  let cfg = { limits: { maxFileMB: 10, maxTotalMB: 20, maxFiles: 5 }, demo: {}, instagram: false };
+  let cfg = { limits: { maxPdfMB: 5, maxPdfPages: 10, maxImageMB: 2, maxImagePickMB: 25, maxTotalMB: 10, maxFiles: 5 }, demo: {}, instagram: false };
   let me = { loggedIn: false };
-  const S = { phone: '', masked: '', items: [], sent: [], job: null, store: null, startedAt: 0 };
+  const S = { phone: '', masked: '', items: [], sent: [], job: null, store: null, startedAt: 0, replace: false };
   let pollTimer = 0;
   let tickTimer = 0;
 
@@ -58,7 +58,7 @@
   function show(html, cls) { stopTimers(); root.innerHTML = `<section class="screen ${cls || ''}">${html}</section>`; window.scrollTo(0, 0); }
   const brandBar = (right) => `<div class="top"><div class="brand">${window.SMSign.logoSvg()}</div>${right || ''}</div>`;
   const loggedBar = () => brandBar(`<button class="logout" id="logout" type="button" title="Signed in as ${esc(me.phone || '')}"><span>Log out</span>${ic('logout', 18)}</button>`);
-  function bindLogout() { const b = $('#logout'); if (b) b.onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }); me = { loggedIn: false }; S.items = []; S.sent = []; S.job = null; S.store = null; landing(); }; }
+  function bindLogout() { const b = $('#logout'); if (b) b.onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }); me = { loggedIn: false }; S.items = []; S.sent = []; S.replace = false; S.job = null; S.store = null; landing(); }; }
 
   // ---- 1. landing ------------------------------------------------------------------------------
   function landing() {
@@ -155,7 +155,7 @@
   const previewItems = (list) => list.map((x) => ({ name: x.name, kind: x.kind, url: x.url }));
   const cardHtml = (x, i, sent) => `<li class="fc ${x.status}" data-open="${i}" tabindex="0" role="button" aria-label="Preview ${esc(x.name)}">
       <div class="thumb" ${x.kind === 'img' ? `style="background-image:url(${x.url})"` : ''}>${x.kind === 'pdf' ? 'PDF' : ''}${x.status === 'prep' ? '<i class="ed-spin"></i>' : ''}</div>
-      <div class="meta"><div>${esc(x.name)}</div><small>${x.status === 'prep' ? 'Getting it ready…' : (sent ? ico('check', 14) + ' Uploaded' : (x.kind === 'pdf' ? 'PDF · only the text is read · ' + Files().size(x.file.size) : Files().size(x.origSize) + ' → ' + Files().size(x.file.size) + ' · text only'))}</small></div>
+      <div class="meta"><div>${esc(x.name)}</div><small>${x.status === 'prep' ? 'Getting it ready…' : (sent ? ico('check', 14) + ' Uploaded' : (x.kind === 'pdf' ? (x.text ? 'PDF · text read · ' + Files().size(x.text.length) + ' to send' : 'PDF · only the text is read · ' + Files().size(x.file.size)) : Files().size(x.origSize) + ' → ' + Files().size(x.file.size) + ' · text only'))}</small></div>
       <span class="eye" aria-hidden="true">${ico('eye', 20)}</span>
       ${sent ? '' : `<button type="button" class="rm" data-rm="${i}" aria-label="Remove ${esc(x.name)}">${ico('x', 18)}</button>`}</li>`;
   const bindCards = (list, sent) => {
@@ -166,11 +166,13 @@
     });
   };
 
-  function uploadScreen(msg) {
+  function uploadScreen(msg, opts) {
     const L = cfg.limits;
     show(`${loggedBar()}
-      <h2>Upload your menu</h2>
-      <p>A clear photo or a PDF of your menu. We read only the words and prices, never the pictures.</p>
+      <h2>${S.replace ? 'Upload a new menu' : 'Upload your menu'}</h2>
+      <p>${S.replace ? 'Your QR code and link stay the same. The new menu replaces the current one, and the current one is kept as a backup. ' : 'A clear photo or a PDF of your menu. '}We read only the words and prices, never the pictures.</p>
+      ${S.replace ? '<button class="newmenu" id="cancelnew" type="button" style="margin:-4px 0 12px">Cancel, keep my current menu</button>' : ''}
+      <div class="tip" id="tip"><span class="tip-i">${ico('eye', 20)}</span><p><b>For the best results</b>, upload sharp, well-lit photos where every word is easy to read, or a PDF whose text you can select. Blurry, dark or glare-covered photos can make us miss items or prices.</p></div>
       <label class="drop" id="drop" for="file"><strong>Choose a photo or PDF</strong><span>or drag and drop it here</span></label>
       <div class="pick" id="pick">
         <button class="btn rt primary" id="pickBtn" type="button"></button>
@@ -178,14 +180,21 @@
       </div>
       <input id="file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple hidden>
       <input id="cam" type="file" accept="image/*" capture="environment" hidden>
-      <p class="small hint" id="hint" style="margin:10px 0 0">JPG, PNG, WebP or one PDF · up to ${L.maxFileMB} MB each · up to ${L.maxFiles} photos. Any language.</p>
+      <p class="small hint" id="hint" style="margin:10px 0 0">Either up to ${L.maxFiles} photos or one PDF (${L.maxPdfMB} MB, ${L.maxPdfPages} pages at most). Photos are shrunk for you. Any language.</p>
+      ${opts && opts.canRetry ? `<div class="retry"><p class="small" style="margin:0 0 8px">Your menu text is saved. You do not need to upload again.</p><button class="btn act" id="retry" type="button">${ico('upload', 20)}<span>Try again</span></button></div>` : ''}
       <ul class="files" id="list"></ul>
       <p class="err" id="err">${esc(typeof msg === 'string' ? msg : '')}</p>
       <div id="prog" hidden style="margin:6px 0 12px"><div class="bar"><i id="pbar"></i></div><small id="ptxt">Uploading…</small></div>
       <div class="actionbar" id="gobar" hidden><button class="btn primary" id="go" type="button" disabled>Create my menu</button></div>`, 'has-bar');
     bindLogout();
+    if ($('#cancelnew')) $('#cancelnew').onclick = () => { S.replace = false; S.items = []; resultScreen(); };
     const err = (t) => { $('#err').textContent = t || ''; };
     const items = S.items;
+    const rt = $('#retry');
+    if (rt) rt.onclick = async () => {
+      rt.disabled = true;
+      try { const d = await api('/api/menu/retry', { method: 'POST', body: {} }); S.job = d.job; S.startedAt = Date.now(); progressScreen(); } catch (e) { rt.disabled = false; err(e.message || 'Please upload your menu again.'); }
+    };
     const renderList = () => {
       $('#list').innerHTML = items.map((x, i) => cardHtml(x, i, false)).join('');
       bindCards(items, false);
@@ -203,14 +212,29 @@
       for (const f of Array.from(list)) {
         const k = Files().kind(f);
         if (!k) { err('We can read JPG, PNG or WebP photos and PDF files only.'); continue; }
-        if (items.some((x) => x.kind === 'pdf') || (k === 'pdf' && items.length)) { err('Please upload either one PDF or up to ' + L.maxFiles + ' photos, not both.'); continue; }
-        if (items.length >= L.maxFiles) { err('You can add up to ' + L.maxFiles + ' files.'); break; }
-        if (f.size > L.maxFileMB * 1048576 * 3) { err(`"${f.name}" is too large. Please choose a smaller file.`); continue; }
+        // one PDF OR photos, never both
+        if (items.some((x) => x.kind !== k)) { err('Please upload either one PDF or up to ' + L.maxFiles + ' photos, not both.'); continue; }
+        if (k === 'pdf' && items.length) { err('Please upload one PDF only. For more pages, upload photos instead.'); continue; }
+        if (items.length >= L.maxFiles) { err('You can add up to ' + L.maxFiles + ' photos.'); break; }
+        // a photo can start big (it is shrunk below); a PDF cannot be shrunk, so it must already fit
+        if (k === 'pdf' ? f.size > L.maxPdfMB * 1048576 : f.size > L.maxImagePickMB * 1048576) { err(k === 'pdf' ? `A PDF can be up to ${L.maxPdfMB} MB (${L.maxPdfPages} pages). "${f.name}" is bigger. Please upload photos of the menu pages instead.` : `"${f.name}" is larger than ${L.maxImagePickMB} MB. Please choose a smaller photo.`); continue; }
         const x = { name: f.name, kind: k, url: URL.createObjectURL(f), origSize: f.size, file: f, status: 'prep' };
         items.push(x); renderList();
-        const ready = k === 'img' ? await Files().compress(f) : f;
+        let ready = f;
+        if (k === 'img') ready = await Files().compress(f);
+        else if (!STATIC) {
+          // read the PDF's text here, so only the text is uploaded
+          try { const t = await Files().pdfText(f, L.maxPdfPages); x.text = t.flow; x.rows = t.rows; } catch (e) {
+            // the reader could not start (for example no connection to fetch it): send the PDF itself, the server can read it too
+            if (e && e.code === 'read') { x.status = 'ready'; renderList(); continue; }
+            if (items.includes(x)) { items.splice(items.indexOf(x), 1); URL.revokeObjectURL(x.url); renderList(); }
+            err(e && e.code === 'pages' ? `This PDF has ${e.pages} pages. Please upload a PDF of up to ${L.maxPdfPages} pages, or photos of the menu pages.`
+              : 'This PDF is a scan (a picture of a page) or its text cannot be read. Please upload photos of the pages instead.');
+            continue;
+          }
+        }
         if (!items.includes(x)) continue; // removed while it was being prepared
-        if (ready.size > L.maxFileMB * 1048576) { items.splice(items.indexOf(x), 1); URL.revokeObjectURL(x.url); err(`"${f.name}" is larger than ${L.maxFileMB} MB. Please choose a smaller file.`); renderList(); continue; }
+        if (ready.size > (k === 'pdf' ? L.maxPdfMB : L.maxImageMB) * 1048576) { items.splice(items.indexOf(x), 1); URL.revokeObjectURL(x.url); err(`"${f.name}" is too large. Please choose a smaller one.`); renderList(); continue; }
         x.file = ready; x.status = 'ready';
         if (items.reduce((a, y) => a + y.file.size, 0) > L.maxTotalMB * 1048576) { items.splice(items.indexOf(x), 1); URL.revokeObjectURL(x.url); err(`The files are too large together (limit ${L.maxTotalMB} MB).`); }
         renderList();
@@ -228,7 +252,9 @@
 
     const sent = () => { items.forEach((x) => { x.status = 'sent'; }); S.sent = items.slice(); S.items = []; };
     $('#go').onclick = () => {
-      const files = items.map((x) => x.file);
+      const files = items.filter((x) => !x.text).map((x) => x.file);
+      const pdfItem = items.find((x) => x.text) || {};
+      const pdfTextToSend = pdfItem.text || '';
       $('#go').disabled = true; $('#prog').hidden = false; err('');
       $('#list').innerHTML = items.map((x, i) => cardHtml(x, i, false)).join(''); bindCards(items, false);
       if (STATIC) {
@@ -239,6 +265,8 @@
       }
       const fd = new FormData();
       files.forEach((f) => fd.append('files', f, f.name));
+      if (S.replace) fd.append('replace', '1');
+      if (pdfTextToSend) { fd.append('text', pdfTextToSend); if (pdfItem.rows) fd.append('rows', pdfItem.rows); }
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/menu');
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) { $('#pbar').style.width = Math.round((e.loaded / e.total) * 100) + '%'; } };
@@ -292,18 +320,35 @@
       const r = await api('/api/jobs/' + S.job.id);
       S.job = r.job;
       if (r.store) S.store = r.store;
-      if (r.job.step === 'error') { S.startedAt = 0; S.items = S.sent.map((x) => ({ ...x, status: 'ready' })); S.sent = []; uploadScreen(r.job.error); return; }
+      if (r.job.step === 'error') { S.startedAt = 0; S.items = S.sent.map((x) => ({ ...x, status: 'ready' })); S.sent = []; uploadScreen(r.job.error, { canRetry: !!r.job.canRetry }); return; }
       const bar = $('#pbar'), steps = $('#steps');
       if (bar && steps) { bar.style.width = r.job.percent + '%'; steps.innerHTML = stepsHtml(r.job); }
-      if (r.job.storeId && r.store) { resultScreen(); return; }
+      if (r.job.storeId && r.store) { S.replace = false; resultScreen(); return; }
       pollTimer = setTimeout(poll, 900);
     } catch (e) {
       if (e.status === 401) { phoneScreen('Please log in again.'); return; }
+      if (e.status === 404) {
+        // the server was restarted while this menu was being made: see what was saved, never wait forever
+        try {
+          const m = await api('/api/me');
+          me = m; S.store = m.store;
+          if (m.store) { S.job = m.job; return resultScreen(); }
+          S.items = S.sent.map((x) => ({ ...x, status: 'ready' })); S.sent = [];
+          return uploadScreen('That was interrupted. Please press Create my menu to try again.', { canRetry: !!m.canRetry });
+        } catch (x) { /* fall through to try again */ }
+      }
       pollTimer = setTimeout(poll, 2000);
     }
   }
 
   // ---- 5. result: the QR sign, and what to do with it ---------------------------------------------
+  // A small notice only when the check found lines we could not place or items we are not sure about.
+  function reviewChip(st) {
+    const r = st.review;
+    const n = r ? (r.missed || []).length + (r.doubtful || []).length + ((r.notes || []).length ? 1 : 0) : 0;
+    return n ? `<button class="chk" id="chk" type="button"><span>Please check ${n} ${n === 1 ? 'thing' : 'things'} from your menu</span>${ic('eye', 20)}</button>` : '';
+  }
+
   function resultScreen() {
     const st = S.store;
     const j = S.job;
@@ -313,6 +358,7 @@
       <h2>Your menu is ready</h2>
       <p>${secs > 1 ? `Created in ${secs} seconds. ` : ''}Print the QR sign and put it where your customers sit.</p>
       <div class="card"><div class="sign" id="sign" role="img" aria-label="Your QR sign for ${esc(st.name)}"></div></div>
+      ${reviewChip(st)}
       <div class="actions">
         <div class="pair">
           <button class="btn act primary" id="dl" type="button">${ic('download', 22)}<span>Download QR</span></button>
@@ -322,6 +368,7 @@
           <a class="btn act" id="open" href="${esc(menuUrl(st))}" target="_blank" rel="noopener">${ic('external', 22)}<span>Open my menu</span></a>
           <button class="btn act" id="edit" type="button">${ic('edit', 22)}<span>Edit my menu</span></button>
         </div>
+        <button class="newmenu" id="newmenu" type="button">Upload a new menu</button>
       </div>
       </div>`);
     bindLogout();
@@ -335,6 +382,11 @@
     };
     $('#shareqr').onclick = shareQr;
     $('#edit').onclick = openEditor;
+    $('#newmenu').onclick = () => {
+      if (!window.confirm('Upload a new menu?\n\nYour QR code and link stay the same. The new menu replaces the current one, and your current menu is saved as a backup.')) return;
+      S.replace = true; S.items = []; S.sent = []; stopTimers(); uploadScreen('');
+    };
+    if ($('#chk')) $('#chk').onclick = openEditor;
     watchJob();
   }
 
@@ -463,7 +515,7 @@
     S.job = me.job;
     if (me.job && me.job.step !== 'done' && me.job.step !== 'error' && !me.job.storeId) { S.startedAt = Date.now() - me.job.elapsedMs; return progressScreen(); }
     if (me.store) return resultScreen();
-    return uploadScreen();
+    return uploadScreen('', { canRetry: !!me.canRetry });
   }
 
   boot();

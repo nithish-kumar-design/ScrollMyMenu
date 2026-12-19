@@ -35,6 +35,32 @@
     return file;
   }
 
+  // Reads the text that is already inside a PDF, line by line in reading order, in the browser, so only the text
+  // (about 10 KB) is uploaded instead of the whole PDF (up to 5 MB). The reader library (about 1.8 MB) is fetched only now.
+  // Returns { flow, rows } (two readings of the same page, see layout.js). Rejects with { code: 'pages' | 'scan' | 'read' }.
+  var pdfLib = null;
+  async function pdfText(file, maxPages) {
+    if (!pdfLib) {
+      pdfLib = import('./vendor/pdf.min.mjs').then(function (m) { m.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', document.baseURI).href; return m; });
+    }
+    var pdfjs;
+    try { pdfjs = await pdfLib; } catch (e) { pdfLib = null; throw { code: 'read' }; }
+    var doc;
+    try { doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, verbosity: 0 }).promise; } catch (e) { throw { code: 'read' }; }
+    try {
+      if (doc.numPages > maxPages) throw { code: 'pages', pages: doc.numPages };
+      var flow = [], rows = [];
+      for (var n = 1; n <= doc.numPages; n++) {
+        var pg = root.SMLayout.pdfPage((await (await doc.getPage(n)).getTextContent()).items);
+        flow.push(pg.flow); rows.push(pg.rows);
+      }
+      var text = flow.join('\n\n');
+      if ((text.match(/[\p{L}\p{N}]/gu) || []).length < 20) throw { code: 'scan' };
+      if ((text.match(/[\uE000-\uF8FF\uFFFD]/g) || []).length > 8 && (text.match(/[\uE000-\uF8FF\uFFFD]/g) || []).length / text.length > 0.08) throw { code: 'scan' };
+      return { flow: text, rows: rows.join('\n\n') };
+    } finally { doc.destroy(); }
+  }
+
   // Full-screen preview of one of the chosen files, with next / previous when there are several.
   // items: [{ name, kind, url }]; each item's url is the ORIGINAL file, so the owner sees what they chose.
   function preview(items, start) {
@@ -61,5 +87,5 @@
     document.body.appendChild(el); draw();
     return close;
   }
-  root.SMFiles = { kind: kind, size: size, compress: compress, preview: preview };
+  root.SMFiles = { kind: kind, size: size, compress: compress, pdfText: pdfText, preview: preview };
 })(window);

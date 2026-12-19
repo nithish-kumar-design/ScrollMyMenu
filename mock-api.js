@@ -154,7 +154,7 @@
     var method = opts.method || (opts.body !== undefined ? 'POST' : 'GET');
     await wait(120 + Math.random() * 120); // feels like a network
     var m;
-    if (path === '/api/config') return { demo: { sms: true, extract: true, images: true }, instagram: false, limits: { maxFileMB: 10, maxTotalMB: 20, maxFiles: 5 }, defaultCountryCode: '91' };
+    if (path === '/api/config') return { demo: { sms: true, extract: true, images: true }, instagram: false, limits: { maxPdfMB: 5, maxPdfPages: 10, maxImageMB: 2, maxImagePickMB: 25, maxTotalMB: 10, maxFiles: 5 }, defaultCountryCode: '91' };
     if (path === '/api/auth/request') return requestOtp(opts.body);
     if (path === '/api/auth/verify') return verifyOtp(opts.body);
     if (path === '/api/auth/logout') { state = {}; persist(); return { ok: true }; }

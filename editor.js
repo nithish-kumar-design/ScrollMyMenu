@@ -72,6 +72,7 @@
         '<div class="ed-tools"><span class="ed-hint" data-hint>' + esc(hintFor(it)) + '</span>' +
           '<button type="button" class="ico sm" data-act="itUp" aria-label="Move item up">' + icon('up', 16) + '</button>' +
           '<button type="button" class="ico sm" data-act="itDown" aria-label="Move item down">' + icon('down', 16) + '</button>' +
+          '<button type="button" class="ico sm" data-act="itMove" aria-label="Move to another category" title="Move to another category">' + icon('move', 16) + '</button>' +
           '<button type="button" class="ico sm danger" data-act="itDel" aria-label="Remove item">' + icon('trash', 16) + '</button>' +
         '</div>' +
       '</div>';
@@ -103,7 +104,40 @@
     }
     function renderCats(keepFocus) {
       var y = root.scrollY;
-      $('#edchips').innerHTML = chipsHtml();
+      // ---- "please check": lines of the owner's menu we could not place, and items we are not sure about -------
+    var review = JSON.parse(JSON.stringify(ctx.store.review || { missed: [], doubtful: [], notes: [] }));
+    review.missed = review.missed || []; review.doubtful = review.doubtful || []; review.notes = review.notes || [];
+    function reviewCount() { return review.missed.length + review.doubtful.length + (review.notes.length ? 1 : 0); }
+    function reviewHtml() {
+      if (!reviewCount()) return '';
+      var h = '<section class="ed-card ed-review"><div class="ed-rv-h">' + icon('eye', 20) + '<strong>Please check these</strong></div>' +
+        '<p class="small" style="margin:4px 0 10px">We read your menu but were not sure about the lines below. Nothing was thrown away.</p>';
+      review.notes.forEach(function (n) { h += '<p class="ed-rv-note">' + esc(n) + '</p>'; });
+      if (review.notes.length) h += '<button type="button" class="ed-rv-btn" data-act="rvNotes">Got it</button>';
+      if (review.missed.length) {
+        h += '<div class="ed-rv-t">From your menu, not placed yet</div>';
+        review.missed.forEach(function (l, i) { h += '<div class="ed-rv-row"><span>' + esc(l) + '</span><span class="ed-rv-b"><button type="button" class="ed-rv-btn pri" data-act="rvAdd" data-n="' + i + '">Add</button><button type="button" class="ed-rv-btn" data-act="rvSkip" data-n="' + i + '">Skip</button></span></div>'; });
+        h += '<label class="small ed-rv-to">Add to <select id="rvcat">' + model.cats.map(function (c) { return '<option value="' + c.key + '">' + esc(c.name || 'New category') + '</option>'; }).join('') + '</select></label>';
+      }
+      if (review.doubtful.length) {
+        h += '<div class="ed-rv-t">Items to double check</div>';
+        review.doubtful.forEach(function (d, i) { h += '<div class="ed-rv-row"><span><b>' + esc(d.title) + '</b><br><small>' + esc(d.reason) + '</small></span><span class="ed-rv-b"><button type="button" class="ed-rv-btn" data-act="rvOk" data-n="' + i + '">Looks OK</button></span></div>'; });
+      }
+      return h + '</section>';
+    }
+    function renderReview() { var el = $('#edreview'); if (el) el.innerHTML = reviewHtml(); }
+    function saveReview() {
+      ctx.api('/api/store/' + ctx.store.id + '/review', { method: 'PUT', body: { missed: review.missed, doubtful: review.doubtful.map(function (d) { return d.title; }), notes: review.notes.length > 0 } })
+        .then(function (r) { ctx.store.review = r.store.review; if (latest) latest.review = r.store.review; })
+        .catch(function () { /* the list is only a helper: it stays on the server until saved */ });
+    }
+    // "Paneer Tikka | 220" or "Veg Roll Rs 180/-" -> { title, price }
+    function parseLine(line) {
+      var m = /^(.*?)[\s|.:\-–]*((?:[₹$€£]|rs\.?|inr)?\s*\d[\d,]*(?:\.\d{1,2})?\s*(?:\/-)?)\s*$/i.exec(line.replace(/\s*\|\s*/g, ' '));
+      return m && m[1].trim() ? { title: m[1].trim(), price: m[2].trim() } : { title: line.replace(/\s*\|\s*/g, ' ').trim(), price: '' };
+    }
+    renderReview();
+    $('#edchips').innerHTML = chipsHtml();
       $('#edcats').innerHTML = bodyHtml();
       root.scrollTo(0, y);
       if (keepFocus) { var f = $(keepFocus); if (f) f.focus({ preventScroll: true }); }
@@ -120,6 +154,17 @@
 
     // ---- actions -------------------------------------------------------------------------------------
     var actions = {
+      rvNotes: function () { review.notes = []; renderReview(); saveReview(); },
+      rvSkip: function (c, it, b) { review.missed.splice(+b.dataset.n, 1); renderReview(); saveReview(); },
+      rvOk: function (c, it, b) { review.doubtful.splice(+b.dataset.n, 1); renderReview(); saveReview(); },
+      rvAdd: function (c, it, b) {
+        var line = review.missed[+b.dataset.n], p = parseLine(line), sel = $('#rvcat'), cat = (sel && findCat(sel.value)) || model.cats[model.cats.length - 1];
+        if (!cat) { cat = { key: uid(), name: 'Menu', open: true, items: [] }; model.cats.push(cat); }
+        cat.items.push({ key: uid(), id: newItemId(), title: p.title.slice(0, 80), price: p.price.slice(0, 40), subtext: '', image: '', busy: false });
+        review.missed.splice(+b.dataset.n, 1);
+        renderCats(); renderReview(); saveReview(); changed();
+        ctx.toast('Added to ' + (cat.name || 'your menu') + '. You can edit it below.');
+      },
       back: function () { close(); },
       done: function () { close(); },
       retry: function () { saver.retry(); },
@@ -145,6 +190,33 @@
       catDel: function (c) { var snap = snapshot(); model.cats.splice(model.cats.indexOf(c), 1); renderCats(); removedWithUndo(snap, 'Category removed'); },
       itUp: function (c, it) { if (swap(c.items, c.items.indexOf(it), c.items.indexOf(it) - 1)) { replaceCat(c); focusItem(it, 'itUp'); changed(); } },
       itDown: function (c, it) { if (swap(c.items, c.items.indexOf(it), c.items.indexOf(it) + 1)) { replaceCat(c); focusItem(it, 'itDown'); changed(); } },
+      // Move an item to another category (or a new one). Its photo and details go with it.
+      itMove: function (c, it) {
+        var others = model.cats.filter(function (o) { return o !== c; });
+        var sheet = root.document.createElement('div');
+        sheet.className = 'shs'; sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Move to another category');
+        sheet.innerHTML = '<div class="shs-bg" data-close></div><div class="shs-card"><div class="shs-top"><strong>Move &ldquo;' + esc((it.title || 'this item').slice(0, 40)) + '&rdquo; to</strong><button type="button" class="shs-x" data-close aria-label="Close">' + icon('x', 20) + '</button></div>' +
+          '<div class="mv-list">' + others.map(function (o) { return '<button type="button" class="mv-row" data-to="' + o.key + '"><span>' + esc(o.name || 'New category') + '</span><small>' + o.items.length + (o.items.length === 1 ? ' item' : ' items') + '</small></button>'; }).join('') +
+          '<button type="button" class="mv-row new" data-to="new"><span>' + icon('plus', 18) + ' New category</span></button></div></div>';
+        root.document.body.appendChild(sheet);
+        function close() { sheet.remove(); }
+        sheet.addEventListener('click', function (e) {
+          if (e.target.closest('[data-close]')) return close();
+          var b = e.target.closest('[data-to]');
+          if (!b) return;
+          close();
+          var snap = snapshot(), target;
+          if (b.dataset.to === 'new') { target = { key: uid(), name: '', open: true, items: [] }; model.cats.push(target); } else target = findCat(b.dataset.to);
+          c.items.splice(c.items.indexOf(it), 1);
+          target.items.push(it);
+          target.open = true;
+          renderCats();
+          var el = $('[data-i="' + it.key + '"]');
+          if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); flash('[data-i="' + it.key + '"]'); }
+          if (b.dataset.to === 'new') { var nm = $('#cat-' + target.key + ' [data-f=catName]'); if (nm) nm.focus({ preventScroll: true }); }
+          removedWithUndo(snap, 'Moved to ' + (target.name || 'a new category'));
+        });
+      },
       itDel: function (c, it) { var snap = snapshot(); c.items.splice(c.items.indexOf(it), 1); replaceCat(c); removedWithUndo(snap, 'Item removed'); },
       jump: function (c) { var el = $('#cat-' + c.key); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
       pic: function (c, it) {
@@ -208,12 +280,46 @@
           '<input class="input" id="edname" data-f="storeName" value="' + esc(model.name) + '" maxlength="60" enterkeyhint="done" autocomplete="off">' +
           '<p class="ed-hint" id="ednamehint"></p>' +
         '</section>' +
+        '<div id="edreview"></div>' +
         '<div id="edchips"></div>' +
         '<div id="edcats"></div>' +
         '<button type="button" class="ed-add big" data-act="addCat">' + 'Add category ' + icon('plus', 20) + '</button>' +
         '<input type="file" id="edfile" accept="image/jpeg,image/png,image/webp,image/*" hidden>' +
         '<div class="actionbar editbar"><button type="button" class="btn primary" data-act="done">Done</button></div>' +
       '</div>', 'ed-screen');
+    // ---- "please check": lines of the owner's menu we could not place, and items we are not sure about -------
+    var review = JSON.parse(JSON.stringify(ctx.store.review || { missed: [], doubtful: [], notes: [] }));
+    review.missed = review.missed || []; review.doubtful = review.doubtful || []; review.notes = review.notes || [];
+    function reviewCount() { return review.missed.length + review.doubtful.length + (review.notes.length ? 1 : 0); }
+    function reviewHtml() {
+      if (!reviewCount()) return '';
+      var h = '<section class="ed-card ed-review"><div class="ed-rv-h">' + icon('eye', 20) + '<strong>Please check these</strong></div>' +
+        '<p class="small" style="margin:4px 0 10px">We read your menu but were not sure about the lines below. Nothing was thrown away.</p>';
+      review.notes.forEach(function (n) { h += '<p class="ed-rv-note">' + esc(n) + '</p>'; });
+      if (review.notes.length) h += '<button type="button" class="ed-rv-btn" data-act="rvNotes">Got it</button>';
+      if (review.missed.length) {
+        h += '<div class="ed-rv-t">From your menu, not placed yet</div>';
+        review.missed.forEach(function (l, i) { h += '<div class="ed-rv-row"><span>' + esc(l) + '</span><span class="ed-rv-b"><button type="button" class="ed-rv-btn pri" data-act="rvAdd" data-n="' + i + '">Add</button><button type="button" class="ed-rv-btn" data-act="rvSkip" data-n="' + i + '">Skip</button></span></div>'; });
+        h += '<label class="small ed-rv-to">Add to <select id="rvcat">' + model.cats.map(function (c) { return '<option value="' + c.key + '">' + esc(c.name || 'New category') + '</option>'; }).join('') + '</select></label>';
+      }
+      if (review.doubtful.length) {
+        h += '<div class="ed-rv-t">Items to double check</div>';
+        review.doubtful.forEach(function (d, i) { h += '<div class="ed-rv-row"><span><b>' + esc(d.title) + '</b><br><small>' + esc(d.reason) + '</small></span><span class="ed-rv-b"><button type="button" class="ed-rv-btn" data-act="rvOk" data-n="' + i + '">Looks OK</button></span></div>'; });
+      }
+      return h + '</section>';
+    }
+    function renderReview() { var el = $('#edreview'); if (el) el.innerHTML = reviewHtml(); }
+    function saveReview() {
+      ctx.api('/api/store/' + ctx.store.id + '/review', { method: 'PUT', body: { missed: review.missed, doubtful: review.doubtful.map(function (d) { return d.title; }), notes: review.notes.length > 0 } })
+        .then(function (r) { ctx.store.review = r.store.review; if (latest) latest.review = r.store.review; })
+        .catch(function () { /* the list is only a helper: it stays on the server until saved */ });
+    }
+    // "Paneer Tikka | 220" or "Veg Roll Rs 180/-" -> { title, price }
+    function parseLine(line) {
+      var m = /^(.*?)[\s|.:\-–]*((?:[₹$€£]|rs\.?|inr)?\s*\d[\d,]*(?:\.\d{1,2})?\s*(?:\/-)?)\s*$/i.exec(line.replace(/\s*\|\s*/g, ' '));
+      return m && m[1].trim() ? { title: m[1].trim(), price: m[2].trim() } : { title: line.replace(/\s*\|\s*/g, ' ').trim(), price: '' };
+    }
+    renderReview();
     $('#edchips').innerHTML = chipsHtml();
     $('#edcats').innerHTML = bodyHtml();
     nameHint();
@@ -232,7 +338,7 @@
       var itHost = b.closest('[data-i]');
       var it = c && itHost ? findItem(c, itHost.dataset.i) : null;
       if (b.dataset.c && !c) c = findCat(b.dataset.c);
-      if (actions[act]) actions[act](c, it);
+      if (actions[act]) actions[act](c, it, b);
     });
     rootEl.addEventListener('input', function (ev) {
       var el = ev.target.closest('[data-f]');
